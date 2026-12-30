@@ -30,7 +30,16 @@
   </header>
 
   <main class="app-main">
-    <!-- 1. 相機拍牌辨識區 -->
+    <!-- 1. 即時算台結果（最重要資訊置頂） -->
+    <section id="sec-result" class="panel panel-result" aria-labelledby="sec-result-title">
+      <div class="panel-head">
+        <h2 id="sec-result-title" class="panel-title">算台結果</h2>
+        <button id="btn-copy-result" class="btn-mini" type="button" hidden>複製明細</button>
+      </div>
+      <div id="result-container"></div>
+    </section>
+
+    <!-- 2. 相機拍牌辨識區 -->
     <section class="panel panel-camera" aria-labelledby="sec-camera-title">
       <div class="panel-head">
         <h2 id="sec-camera-title" class="panel-title">拍牌辨識</h2>
@@ -246,15 +255,6 @@
           </label>
         </div>
       </div>
-    </section>
-
-    <!-- 4. 即時算台結果 -->
-    <section class="panel panel-result" aria-labelledby="sec-result-title">
-      <div class="panel-head">
-        <h2 id="sec-result-title" class="panel-title">算台結果</h2>
-        <button id="btn-copy-result" class="btn-mini" type="button" hidden>複製明細</button>
-      </div>
-      <div id="result-container"></div>
     </section>
   </main>
 

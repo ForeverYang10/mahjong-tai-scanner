@@ -334,6 +334,7 @@ async function runVisionAnalysis(captured) {
 
     showAiFeedback(msg, result.confidence === 'low' || count !== 17 ? 'warn' : 'info');
     renderAll();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
     showAiFeedback(err.message, 'error');
     if (err.code === 'PASSCODE_REQUIRED') {
@@ -741,15 +742,15 @@ function renderResult(res) {
     container.appendChild(note);
   }
 
-  // 3. 最佳拆牌視覺化
-  const decompBox = document.createElement('div');
+  // 3. 最佳拆牌視覺化（可展開查看，讓上方總台數與明細保持精簡）
+  const decompBox = document.createElement('details');
   decompBox.className = 'decomp-box';
-  const title = document.createElement('p');
+  const title = document.createElement('summary');
   title.className = 'decomp-title';
   title.textContent =
     res.decomposition.kind === 'nigu'
-      ? '胡牌拆解（嚦咕嚦咕 · 高點法）'
-      : '胡牌拆解（五面子一對眼 · 高點法）';
+      ? '展開胡牌拆解與聽牌（嚦咕嚦咕 · 高點法）'
+      : '展開胡牌拆解與聽牌（五面子一對眼 · 高點法）';
   decompBox.appendChild(title);
 
   const groupsWrap = document.createElement('div');
