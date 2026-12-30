@@ -213,7 +213,7 @@ async function handleCameraPrimaryClick() {
   // 若鏡頭已開啟 -> 擷取畫面並辨識
   if (state.cameraStream) {
     try {
-      const captured = compressImageSource(videoEl, 1600, 0.86);
+      const captured = compressImageSource(videoEl, 1280, 0.80);
       state.lastCapturedImage = captured;
 
       stopCameraStream(state.cameraStream, videoEl);
@@ -278,7 +278,7 @@ async function handlePhotoFileSelected(e) {
 
   try {
     setScanningOverlay(true, '正在壓縮與載入照片…');
-    const captured = await compressImageFile(file, 1600, 0.86);
+    const captured = await compressImageFile(file, 1280, 0.80);
     state.lastCapturedImage = captured;
     $('viewfinder-placeholder').hidden = true;
     $('captured-preview').src = captured.dataUrl;

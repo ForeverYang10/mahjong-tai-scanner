@@ -279,6 +279,20 @@ export async function recognizeMahjongTiles({
     safeModel
   )}:generateContent`;
 
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: RESPONSE_SCHEMA,
+  };
+
+  if (safeModel.startsWith('gemini-3.8-')) {
+    generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+  } else if (safeModel.startsWith('gemini-2.5-flash')) {
+    generationConfig.temperature = 0.1;
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  } else if (safeModel.startsWith('gemini-2.5-')) {
+    generationConfig.temperature = 0.1;
+  }
+
   const payload = {
     systemInstruction: {
       parts: [{ text: SYSTEM_PROMPT }],
@@ -299,11 +313,7 @@ export async function recognizeMahjongTiles({
         ],
       },
     ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseSchema: RESPONSE_SCHEMA,
-    },
+    generationConfig,
   };
 
   let res;
@@ -338,7 +348,11 @@ export async function recognizeMahjongTiles({
   }
 
   const data = await res.json();
-  const textPart = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const textPart = (
+    parts.find((p) => !p.thought && typeof p.text === 'string') ||
+    parts.find((p) => typeof p.text === 'string')
+  )?.text;
   if (!textPart) {
     throw new Error('AI 未回傳可解析的牌面結果，請調整角度與光線後重新拍攝。');
   }
