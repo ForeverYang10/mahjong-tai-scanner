@@ -1,0 +1,10 @@
+{
+  "name": "雀神算台｜台灣麻將相機算台器",
+  "short_name": "雀神算台",
+  "description": "使用手機相機搭配 AI 視覺辨識，一拍即算台灣十六張麻將台數與底台金額。",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#113B2E",
+  "theme_color": "#113B2E",
+  "lang": "zh-TW"
+}

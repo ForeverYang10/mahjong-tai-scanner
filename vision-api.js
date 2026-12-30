@@ -1,0 +1,327 @@
+/**
+ * 手機相機擷取與 Gemini Vision 麻將牌辨識模組
+ *
+ * 支援：
+ * 1. 即時後鏡頭取景 (getUserMedia, facingMode: environment)
+ * 2. 原生相機 / 相簿檔案選取備援 (<input type="file" accept="image/*" capture="environment">)
+ * 3. Canvas 影像壓縮與最佳化 (max 1600px, JPEG 0.86)
+ * 4. 呼叫 Gemini Vision API (Structured JSON Output) 辨識台灣十六張麻將牌面
+ */
+import { isPlayableTile, isFlowerTile, sortTiles } from './mahjong-engine.js';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+const SYSTEM_PROMPT = `你是專業的「台灣十六張麻將」牌面辨識專家。
+請仔細觀察照片中的所有麻將牌，從左到右、分區辨識每一張牌，並嚴格依照指定的 JSON 格式輸出標準代碼。
+
+【標準代碼表】
+- 萬子 (漢字數字 + 萬)：1m, 2m, 3m, 4m, 5m, 6m, 7m, 8m, 9m
+- 筒子 (圓形餅狀點數)：1p, 2p, 3p, 4p, 5p, 6p, 7p, 8p, 9p
+- 條子 (竹條，注意 1s 常為小鳥/孔雀圖案)：1s, 2s, 3s, 4s, 5s, 6s, 7s, 8s, 9s
+- 風牌：E(東), S(南), W(西), N(北)
+- 三元牌：Z(中), F(發), B(白/白板框或全白)
+- 花牌：f1(春/紅1), f2(夏/紅2), f3(秋/紅3), f4(冬/紅4), f5(梅/藍1), f6(蘭/藍2), f7(竹/藍3), f8(菊/藍4)
+
+【辨識重點】
+1. 台灣十六張麻將胡牌通常共 17 張（不含花牌及槓牌多出的第 4 張）。
+2. 若牌面有明顯分成「已吃/碰/槓的明副露組（常放於左側、右側或上方，或有橫放/蓋牌）」與「立著的暗牌」，請分別歸入 exposed 與 concealed。
+   - chow: 3 張同花色連續順子
+   - pong: 3 張相同刻子
+   - kong: 4 張相同明槓
+   - ankong: 4 張相同暗槓（部分背面朝上，若可推斷或看出一張則填 4 張相同代碼）
+3. 若無法判斷哪些是明副露，請將所有一般牌都放入 concealed，切勿憑空編造。
+4. 若最右側有一張稍微隔開的牌（胡牌進張 / 自摸張），請將該張牌同時包含在 concealed 中，並把該代碼填入 winningTile；若無明顯隔開則填 null。
+5. 所有花牌（春夏秋冬、梅蘭竹菊）請歸入 flowers，不要放入 concealed。
+6. 若有反光、模糊或遮擋導致不確定，請在 notes 用簡短繁體中文提醒使用者核對哪幾張牌。`;
+
+const RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    concealed: {
+      type: 'ARRAY',
+      description: '手上暗牌代碼陣列（含胡牌張，不含花牌與明副露）',
+      items: { type: 'STRING' },
+    },
+    exposed: {
+      type: 'ARRAY',
+      description: '已吃、碰、明槓或暗槓的副露群組',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          type: {
+            type: 'STRING',
+            enum: ['chow', 'pong', 'kong', 'ankong'],
+          },
+          tiles: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+        },
+        required: ['type', 'tiles'],
+      },
+    },
+    flowers: {
+      type: 'ARRAY',
+      description: '花牌代碼陣列 (f1..f8)',
+      items: { type: 'STRING' },
+    },
+    winningTile: {
+      type: 'STRING',
+      nullable: true,
+      description: '若最右側有獨立隔開的胡牌張，填入該代碼，否則為 null',
+    },
+    confidence: {
+      type: 'STRING',
+      enum: ['high', 'medium', 'low'],
+    },
+    notes: {
+      type: 'STRING',
+      description: '簡短繁體中文備註，說明辨識信心或需人工核對之處',
+    },
+  },
+  required: ['concealed', 'exposed', 'flowers', 'confidence', 'notes'],
+};
+
+/**
+ * 將 video 或 Image/File 壓縮轉換為 Base64 JPEG (不含 data URI 前綴)
+ */
+export function compressImageSource(source, maxDim = 1600, quality = 0.86) {
+  const srcW = source.videoWidth || source.naturalWidth || source.width;
+  const srcH = source.videoHeight || source.naturalHeight || source.height;
+  if (!srcW || !srcH) {
+    throw new Error('無法讀取影像尺寸，請重新拍攝或選擇照片。');
+  }
+
+  let targetW = srcW;
+  let targetH = srcH;
+  if (Math.max(srcW, srcH) > maxDim) {
+    const scale = maxDim / Math.max(srcW, srcH);
+    targetW = Math.round(srcW * scale);
+    targetH = Math.round(srcH * scale);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(source, 0, 0, targetW, targetH);
+
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+  const base64 = dataUrl.split(',')[1];
+  return { dataUrl, base64, mimeType: 'image/jpeg', width: targetW, height: targetH };
+}
+
+/**
+ * 將 File 物件載入成 Image 再壓縮
+ */
+export function compressImageFile(file, maxDim = 1600, quality = 0.86) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const result = compressImageSource(img, maxDim, quality);
+        URL.revokeObjectURL(url);
+        resolve(result);
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('圖片讀取失敗，請確認檔案為常見圖片格式 (JPG/PNG/WEBP)。'));
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * 清理並標準化 AI 回傳的牌面資料
+ */
+export function sanitizeVisionResult(raw) {
+  const concealed = (Array.isArray(raw?.concealed) ? raw.concealed : []).filter(isPlayableTile);
+  const flowers = [...new Set((Array.isArray(raw?.flowers) ? raw.flowers : []).filter(isFlowerTile))];
+
+  const exposed = [];
+  if (Array.isArray(raw?.exposed)) {
+    for (const m of raw.exposed) {
+      if (!m || !Array.isArray(m.tiles)) continue;
+      const validTiles = sortTiles(m.tiles.filter(isPlayableTile));
+      const type = ['chow', 'pong', 'kong', 'ankong'].includes(m.type) ? m.type : null;
+      if (!type) continue;
+      if ((type === 'chow' || type === 'pong') && validTiles.length === 3) {
+        exposed.push({ type, tiles: validTiles });
+      } else if ((type === 'kong' || type === 'ankong') && validTiles.length === 4) {
+        exposed.push({ type, tiles: validTiles });
+      } else if (validTiles.length > 0) {
+        // 格式不符副露張數時，退回暗牌讓使用者自行調整
+        concealed.push(...validTiles);
+      }
+    }
+  }
+
+  let winningTile = isPlayableTile(raw?.winningTile) ? raw.winningTile : null;
+  if (winningTile) {
+    const effective = exposed.length * 3 + concealed.length;
+    const tileCount =
+      concealed.filter((t) => t === winningTile).length +
+      exposed.reduce((sum, m) => sum + m.tiles.filter((t) => t === winningTile).length, 0);
+
+    if (effective === 16 && tileCount < 4) {
+      // 若 AI 將最右側隔開的胡牌張單獨放在 winningTile 而未納入 concealed，自動補回
+      concealed.push(winningTile);
+    } else if (!concealed.includes(winningTile)) {
+      winningTile = null;
+    }
+  }
+
+  return {
+    concealed,
+    exposed,
+    flowers: sortTiles(flowers),
+    winningTile,
+    confidence: ['high', 'medium', 'low'].includes(raw?.confidence) ? raw.confidence : 'medium',
+    notes: typeof raw?.notes === 'string' ? raw.notes.trim() : '',
+  };
+}
+
+/**
+ * 呼叫 Gemini Vision API 辨識麻將牌
+ */
+export async function recognizeMahjongTiles({
+  base64,
+  mimeType = 'image/jpeg',
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+}) {
+  const trimmedKey = (apiKey || '').trim();
+  if (!trimmedKey) {
+    throw new Error('尚未設定 Gemini API Key。請先點右上角「設定 API」填入您的金鑰，或直接使用下方手動選牌／範例牌型。');
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
+
+  const payload = {
+    systemInstruction: {
+      parts: [{ text: SYSTEM_PROMPT }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: '請辨識這張照片中的所有台灣麻將牌（含副露、暗牌、胡牌張與花牌），並以指定 JSON 格式回傳。',
+          },
+          {
+            inlineData: {
+              mimeType,
+              data: base64,
+            },
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA,
+    },
+  };
+
+  let res;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (networkErr) {
+    throw new Error(`無法連線至 Gemini API，請檢查網路連線或瀏覽器權限。（${networkErr.message}）`);
+  }
+
+  if (!res.ok) {
+    let errDetail = '';
+    try {
+      const errJson = await res.json();
+      errDetail = errJson?.error?.message || '';
+    } catch {
+      errDetail = await res.text();
+    }
+    if (res.status === 400 || res.status === 403) {
+      throw new Error(`API 金鑰無效或權限不足（HTTP ${res.status}）：${errDetail}`);
+    }
+    if (res.status === 429) {
+      throw new Error('Gemini API 請求過於頻繁或額度已達上限（HTTP 429），請稍後再試。');
+    }
+    throw new Error(`辨識失敗（HTTP ${res.status}）：${errDetail || '未知錯誤'}`);
+  }
+
+  const data = await res.json();
+  const textPart = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!textPart) {
+    throw new Error('AI 未回傳可解析的牌面結果，請調整角度與光線後重新拍攝。');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(textPart);
+  } catch {
+    throw new Error('AI 回傳格式異常，請再試一次。');
+  }
+
+  return sanitizeVisionResult(parsed);
+}
+
+/**
+ * 檢查目前瀏覽器環境是否支援即時相機串流
+ */
+export function isLiveCameraSupported() {
+  return Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+
+/**
+ * 開啟手機後置鏡頭串流
+ */
+export async function startRearCamera(videoEl) {
+  if (!isLiveCameraSupported()) {
+    throw new Error('此瀏覽器或非 HTTPS 連線不支援即時鏡頭，請改用「拍照 / 選相片」按鈕。');
+  }
+
+  const constraints = {
+    audio: false,
+    video: {
+      facingMode: { ideal: 'environment' },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    },
+  };
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    videoEl.srcObject = stream;
+    await videoEl.play();
+    return stream;
+  } catch (err) {
+    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+      throw new Error('相機權限被拒絕，請在手機瀏覽器設定允許相機，或改用「拍照 / 選相片」。');
+    }
+    if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+      throw new Error('找不到可用鏡頭，請改用「拍照 / 選相片」上傳麻將照片。');
+    }
+    throw new Error(`無法啟動即時鏡頭（${err.message}），可改用「拍照 / 選相片」。`);
+  }
+}
+
+export function stopCameraStream(stream, videoEl) {
+  if (stream) {
+    for (const track of stream.getTracks()) {
+      track.stop();
+    }
+  }
+  if (videoEl) {
+    videoEl.srcObject = null;
+  }
+}
