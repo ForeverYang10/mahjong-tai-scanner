@@ -9,8 +9,25 @@
  */
 import { isPlayableTile, isFlowerTile, sortTiles } from './mahjong-engine.js';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-export const ALLOWED_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.5-pro']);
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const ALLOWED_GEMINI_MODELS = new Set([
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+]);
+
+export function normalizeApiKey(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .trim();
+}
+
+export function isLikelyGeminiKeyFormat(raw) {
+  const key = normalizeApiKey(raw);
+  return /^(AQ\.|AIza)[A-Za-z0-9._-]{20,}$/.test(key);
+}
 
 export const SYSTEM_PROMPT = `你是專業的「台灣十六張麻將」牌面辨識專家。
 請仔細觀察照片中的所有麻將牌，從左到右、分區辨識每一張牌，並嚴格依照指定的 JSON 格式輸出標準代碼。
@@ -252,7 +269,7 @@ export async function recognizeMahjongTiles({
   apiKey,
   model = DEFAULT_GEMINI_MODEL,
 }) {
-  const trimmedKey = (apiKey || '').trim();
+  const trimmedKey = normalizeApiKey(apiKey);
   if (!trimmedKey) {
     throw new Error('尚未設定 Gemini API Key。請先點右上角「API 設定」填入您的金鑰，或直接使用下方手動選牌／範例牌型。');
   }
@@ -311,7 +328,7 @@ export async function recognizeMahjongTiles({
     } catch {
       errDetail = await res.text();
     }
-    if (res.status === 400 || res.status === 403) {
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
       throw new Error(`API 金鑰無效或權限不足（HTTP ${res.status}）：${errDetail}`);
     }
     if (res.status === 429) {

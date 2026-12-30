@@ -190,13 +190,14 @@ test('Vercel /api/config 與 /api/recognize 正確回報狀態與通關密碼驗
   const prevKey = process.env.GEMINI_API_KEY;
   const prevPass = process.env.APP_PASSCODE;
   try {
-    process.env.GEMINI_API_KEY = 'test-key';
+    process.env.GEMINI_API_KEY = '"AQ.test_key_for_unit_test_1234567890"';
     process.env.APP_PASSCODE = '8888';
 
     const r1 = mockRes();
     configHandler({ method: 'GET' }, r1);
     assert.equal(r1.out.statusCode, 200);
     assert.equal(r1.out.body.serverVisionReady, true);
+    assert.equal(r1.out.body.keyFormatOk, true);
     assert.equal(r1.out.body.requirePasscode, true);
 
     const r2 = mockRes();

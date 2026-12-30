@@ -5,6 +5,8 @@
 import {
   DEFAULT_GEMINI_MODEL,
   ALLOWED_GEMINI_MODELS,
+  normalizeApiKey,
+  isLikelyGeminiKeyFormat,
   recognizeMahjongTiles,
 } from '../vision-api.js';
 
@@ -30,10 +32,15 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = normalizeApiKey(process.env.GEMINI_API_KEY);
   if (!apiKey) {
     return res.status(503).json({
       error: '尚未於部署後台設定 GEMINI_API_KEY 環境變數，請設定後重新部署，或點右上角「API 設定」暫時使用個人金鑰。',
+    });
+  }
+  if (!isLikelyGeminiKeyFormat(apiKey)) {
+    return res.status(400).json({
+      error: '部署後台的 GEMINI_API_KEY 格式不正確（應為 AQ. 或 AIza 開頭的金鑰，請確認不是複製到 Key 名稱或專案編號），修改後請按 Redeploy。',
     });
   }
 
