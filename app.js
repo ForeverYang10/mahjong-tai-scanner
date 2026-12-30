@@ -13,7 +13,9 @@ import {
   DEFAULT_GEMINI_MODEL,
   compressImageSource,
   compressImageFile,
+  fetchServerVisionConfig,
   recognizeMahjongTiles,
+  recognizeMahjongTilesViaServer,
   startRearCamera,
   stopCameraStream,
 } from './vision-api.js';
@@ -78,6 +80,7 @@ const state = {
   lastCapturedImage: null, // { dataUrl, base64, mimeType }
   apiKey: '',
   model: DEFAULT_GEMINI_MODEL,
+  serverVisionReady: false,
   lastResult: null,
 };
 
@@ -123,34 +126,54 @@ function hideAiFeedback() {
 
 function updateApiStatusUI() {
   const dot = $('api-status-dot');
-  dot.classList.toggle('is-ready', Boolean(state.apiKey.trim()));
+  const isReady = state.serverVisionReady || Boolean(state.apiKey.trim());
+  dot.classList.toggle('is-ready', isReady);
+  const label = $('btn-open-settings')?.querySelector('span:last-child');
+  if (label) {
+    label.textContent = state.serverVisionReady && !state.apiKey.trim() ? 'AI 已就緒' : 'API 設定';
+  }
+  const serverBanner = $('modal-server-banner');
+  if (serverBanner) serverBanner.hidden = !state.serverVisionReady;
+  const passField = $('modal-passcode-field');
+  if (passField) passField.hidden = !(state.serverVisionReady && state.requirePasscode);
 }
 
 function loadSettings() {
   try {
     state.apiKey = localStorage.getItem(STORAGE_KEY_API) || '';
     state.model = localStorage.getItem(STORAGE_KEY_MODEL) || DEFAULT_GEMINI_MODEL;
+    state.passcode = localStorage.getItem('mj_tai_app_passcode') || '';
   } catch {
     state.apiKey = '';
     state.model = DEFAULT_GEMINI_MODEL;
+    state.passcode = '';
   }
   $('input-api-key').value = state.apiKey;
   $('select-model').value = state.model;
+  if ($('input-passcode')) $('input-passcode').value = state.passcode;
   updateApiStatusUI();
 }
 
 function saveSettings() {
   state.apiKey = $('input-api-key').value.trim();
   state.model = $('select-model').value || DEFAULT_GEMINI_MODEL;
+  state.passcode = ($('input-passcode')?.value || '').trim();
   try {
     localStorage.setItem(STORAGE_KEY_API, state.apiKey);
     localStorage.setItem(STORAGE_KEY_MODEL, state.model);
+    localStorage.setItem('mj_tai_app_passcode', state.passcode);
   } catch {
     // 忽略隱私模式存儲限制
   }
   updateApiStatusUI();
   $('settings-modal').hidden = true;
-  showToast(state.apiKey ? '已儲存 Gemini API 設定' : '已切換為離線手動模式');
+  showToast(
+    state.apiKey
+      ? '已儲存個人 Gemini API 設定'
+      : state.serverVisionReady
+        ? '已儲存設定（共享 AI 辨識模式）'
+        : '已切換為手動選牌模式'
+  );
 }
 
 // ==========================================
@@ -270,10 +293,13 @@ async function handlePhotoFileSelected(e) {
 }
 
 async function runVisionAnalysis(captured) {
-  if (!state.apiKey.trim()) {
+  const usePersonalKey = Boolean(state.apiKey.trim());
+  const useServerProxy = !usePersonalKey && state.serverVisionReady;
+
+  if (!usePersonalKey && !useServerProxy) {
     setScanningOverlay(false);
     showAiFeedback(
-      '已載入麻將照片！目前尚未設定 Gemini API Key，請點右上角「API 設定」填入免費金鑰後按「重新 AI 辨識」，或直接對照照片於下方點選牌面。',
+      '已載入麻將照片！目前尚未啟用免填 Key 共享 AI 金鑰，請先完成伺服器金鑰設定，或點右上角「API 設定」填入個人金鑰後按「重新 AI 辨識」，也可直接對照照片於下方點選牌面。',
       'warn'
     );
     return;
@@ -281,12 +307,19 @@ async function runVisionAnalysis(captured) {
 
   setScanningOverlay(true, `正在使用 ${state.model} 辨識牌面…`);
   try {
-    const result = await recognizeMahjongTiles({
-      base64: captured.base64,
-      mimeType: captured.mimeType,
-      apiKey: state.apiKey,
-      model: state.model,
-    });
+    const result = useServerProxy
+      ? await recognizeMahjongTilesViaServer({
+          base64: captured.base64,
+          mimeType: captured.mimeType,
+          model: state.model,
+          passcode: state.passcode || '',
+        })
+      : await recognizeMahjongTiles({
+          base64: captured.base64,
+          mimeType: captured.mimeType,
+          apiKey: state.apiKey,
+          model: state.model,
+        });
 
     state.concealedTiles = result.concealed;
     state.exposedMelds = result.exposed;
@@ -303,6 +336,11 @@ async function runVisionAnalysis(captured) {
     renderAll();
   } catch (err) {
     showAiFeedback(err.message, 'error');
+    if (err.code === 'PASSCODE_REQUIRED') {
+      state.requirePasscode = true;
+      updateApiStatusUI();
+      $('settings-modal').hidden = false;
+    }
   } finally {
     setScanningOverlay(false);
   }
@@ -1004,6 +1042,8 @@ function bindEvents() {
   $('btn-open-settings').addEventListener('click', () => {
     $('input-api-key').value = state.apiKey;
     $('select-model').value = state.model;
+    if ($('input-passcode')) $('input-passcode').value = state.passcode || '';
+    updateApiStatusUI();
     $('settings-modal').hidden = false;
   });
   $('btn-close-settings').addEventListener('click', () => {
@@ -1015,6 +1055,7 @@ function bindEvents() {
   $('btn-save-api').addEventListener('click', saveSettings);
   $('btn-clear-api').addEventListener('click', () => {
     $('input-api-key').value = '';
+    if ($('input-passcode')) $('input-passcode').value = '';
     saveSettings();
   });
 }
@@ -1025,3 +1066,14 @@ initDemoChips();
 bindEvents();
 // 預設載入一組經典台灣麻將範例，讓畫面一開啟就能看見完整算台效果
 loadDemoHand(DEMO_HANDS[0]);
+
+// 偵測後端是否已啟用免填 Key 共享辨識服務
+fetchServerVisionConfig().then((cfg) => {
+  state.serverVisionReady = cfg.serverVisionReady;
+  state.requirePasscode = cfg.requirePasscode;
+  if (!localStorage.getItem(STORAGE_KEY_MODEL) && cfg.defaultModel) {
+    state.model = cfg.defaultModel;
+    $('select-model').value = state.model;
+  }
+  updateApiStatusUI();
+});

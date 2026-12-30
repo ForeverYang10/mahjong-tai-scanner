@@ -172,3 +172,49 @@ test('sanitizeVisionResult 清理異常代碼與補齊漏放的 winningTile', ()
   assert.equal(cleaned.winningTile, '5s');
   assert.deepEqual(cleaned.flowers, ['f1']);
 });
+
+test('Vercel /api/config 與 /api/recognize 正確回報狀態與通關密碼驗證', async () => {
+  const { default: configHandler } = await import('../api/config.js');
+  const { default: recognizeHandler } = await import('../api/recognize.js');
+
+  const mockRes = () => {
+    const out = { statusCode: 200, headers: {}, body: null };
+    return {
+      setHeader(k, v) { out.headers[k] = v; },
+      status(code) { out.statusCode = code; return this; },
+      json(data) { out.body = data; return out; },
+      out,
+    };
+  };
+
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevPass = process.env.APP_PASSCODE;
+  try {
+    process.env.GEMINI_API_KEY = 'test-key';
+    process.env.APP_PASSCODE = '8888';
+
+    const r1 = mockRes();
+    configHandler({ method: 'GET' }, r1);
+    assert.equal(r1.out.statusCode, 200);
+    assert.equal(r1.out.body.serverVisionReady, true);
+    assert.equal(r1.out.body.requirePasscode, true);
+
+    const r2 = mockRes();
+    await recognizeHandler({ method: 'POST', headers: {}, body: { base64: 'x'.repeat(200), passcode: 'wrong' } }, r2);
+    assert.equal(r2.out.statusCode, 401);
+    assert.equal(r2.out.body.code, 'PASSCODE_REQUIRED');
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevKey;
+    if (prevPass === undefined) delete process.env.APP_PASSCODE; else process.env.APP_PASSCODE = prevPass;
+  }
+});
+
+test('Cloudflare Pages functions /api/config 正確回報環境狀態', async () => {
+  const { onRequestGet } = await import('../functions/api/config.js');
+  const resp = await onRequestGet({ env: { GEMINI_API_KEY: 'cf-key', APP_PASSCODE: '' } });
+  assert.equal(resp.status, 200);
+  const json = await resp.json();
+  assert.equal(json.serverVisionReady, true);
+  assert.equal(json.requirePasscode, false);
+});
+

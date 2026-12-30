@@ -5,13 +5,14 @@
  * 1. 即時後鏡頭取景 (getUserMedia, facingMode: environment)
  * 2. 原生相機 / 相簿檔案選取備援 (<input type="file" accept="image/*" capture="environment">)
  * 3. Canvas 影像壓縮與最佳化 (max 1600px, JPEG 0.86)
- * 4. 呼叫 Gemini Vision API (Structured JSON Output) 辨識台灣十六張麻將牌面
+ * 4. 透過後端共享代理 (/api/recognize) 或個人 Gemini API Key 辨識台灣十六張麻將牌面
  */
 import { isPlayableTile, isFlowerTile, sortTiles } from './mahjong-engine.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const ALLOWED_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.5-pro']);
 
-const SYSTEM_PROMPT = `你是專業的「台灣十六張麻將」牌面辨識專家。
+export const SYSTEM_PROMPT = `你是專業的「台灣十六張麻將」牌面辨識專家。
 請仔細觀察照片中的所有麻將牌，從左到右、分區辨識每一張牌，並嚴格依照指定的 JSON 格式輸出標準代碼。
 
 【標準代碼表】
@@ -34,7 +35,7 @@ const SYSTEM_PROMPT = `你是專業的「台灣十六張麻將」牌面辨識專
 5. 所有花牌（春夏秋冬、梅蘭竹菊）請歸入 flowers，不要放入 concealed。
 6. 若有反光、模糊或遮擋導致不確定，請在 notes 用簡短繁體中文提醒使用者核對哪幾張牌。`;
 
-const RESPONSE_SCHEMA = {
+export const RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
     concealed: {
@@ -155,7 +156,6 @@ export function sanitizeVisionResult(raw) {
       } else if ((type === 'kong' || type === 'ankong') && validTiles.length === 4) {
         exposed.push({ type, tiles: validTiles });
       } else if (validTiles.length > 0) {
-        // 格式不符副露張數時，退回暗牌讓使用者自行調整
         concealed.push(...validTiles);
       }
     }
@@ -169,7 +169,6 @@ export function sanitizeVisionResult(raw) {
       exposed.reduce((sum, m) => sum + m.tiles.filter((t) => t === winningTile).length, 0);
 
     if (effective === 16 && tileCount < 4) {
-      // 若 AI 將最右側隔開的胡牌張單獨放在 winningTile 而未納入 concealed，自動補回
       concealed.push(winningTile);
     } else if (!concealed.includes(winningTile)) {
       winningTile = null;
@@ -187,7 +186,65 @@ export function sanitizeVisionResult(raw) {
 }
 
 /**
- * 呼叫 Gemini Vision API 辨識麻將牌
+ * 查詢後端是否已啟用免填 Key 共享 AI 辨識服務（純靜態環境下自動回傳 false）
+ */
+export async function fetchServerVisionConfig() {
+  try {
+    const res = await fetch('./api/config', { cache: 'no-store' });
+    if (!res.ok) {
+      return { serverVisionReady: false, requirePasscode: false, defaultModel: DEFAULT_GEMINI_MODEL };
+    }
+    const data = await res.json();
+    return {
+      serverVisionReady: Boolean(data?.serverVisionReady),
+      requirePasscode: Boolean(data?.requirePasscode),
+      defaultModel: ALLOWED_GEMINI_MODELS.has(data?.defaultModel)
+        ? data.defaultModel
+        : DEFAULT_GEMINI_MODEL,
+    };
+  } catch {
+    return { serverVisionReady: false, requirePasscode: false, defaultModel: DEFAULT_GEMINI_MODEL };
+  }
+}
+
+/**
+ * 透過後端共享代理 API 辨識麻將牌（訪客免填 API Key）
+ */
+export async function recognizeMahjongTilesViaServer({
+  base64,
+  mimeType = 'image/jpeg',
+  model = DEFAULT_GEMINI_MODEL,
+  passcode = '',
+}) {
+  let res;
+  try {
+    res = await fetch('./api/recognize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64, mimeType, model, passcode }),
+    });
+  } catch (networkErr) {
+    throw new Error(`無法連線至辨識服務，請檢查網路連線。（${networkErr.message}）`);
+  }
+
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+
+  if (!res.ok) {
+    const err = new Error(data?.error || `辨識失敗（HTTP ${res.status}），請稍後再試。`);
+    if (data?.code) err.code = data.code;
+    throw err;
+  }
+
+  return sanitizeVisionResult(data);
+}
+
+/**
+ * 直接呼叫 Gemini Vision API 辨識麻將牌（個人 API Key 模式或由伺服器端呼叫）
  */
 export async function recognizeMahjongTiles({
   base64,
@@ -197,11 +254,12 @@ export async function recognizeMahjongTiles({
 }) {
   const trimmedKey = (apiKey || '').trim();
   if (!trimmedKey) {
-    throw new Error('尚未設定 Gemini API Key。請先點右上角「設定 API」填入您的金鑰，或直接使用下方手動選牌／範例牌型。');
+    throw new Error('尚未設定 Gemini API Key。請先點右上角「API 設定」填入您的金鑰，或直接使用下方手動選牌／範例牌型。');
   }
 
+  const safeModel = ALLOWED_GEMINI_MODELS.has(model) ? model : DEFAULT_GEMINI_MODEL;
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
+    safeModel
   )}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
 
   const payload = {

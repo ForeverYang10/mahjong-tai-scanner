@@ -266,12 +266,21 @@
         <button id="btn-close-settings" class="modal-close" type="button" aria-label="關閉設定">✕</button>
       </div>
       <div class="modal-body">
+        <p id="modal-server-banner" class="ai-feedback" hidden>
+          已啟用免填 Key 共享 AI 辨識！所有朋友打開網址即可直接拍照算台，無需填寫下方 API Key。
+        </p>
+
+        <label id="modal-passcode-field" class="modal-field" hidden>
+          <span>牌桌通關密碼</span>
+          <input id="input-passcode" type="password" placeholder="請輸入房主設定的通關密碼" autocomplete="off" />
+        </label>
+
         <p class="modal-desc">
-          本程式為純前端網頁，您的 Gemini API Key 僅儲存在本機瀏覽器的 <code>localStorage</code>，拍照時直接傳送至 Google 官方 API 辨識麻將牌，不經任何第三方伺服器。
+          若要改用個人金鑰，您的 Gemini API Key 僅儲存在本機瀏覽器的 <code>localStorage</code>，直接連線至 Google 官方 API，不經第三方伺服器。
         </p>
 
         <label class="modal-field">
-          <span>Gemini API Key</span>
+          <span>個人 Gemini API Key（選填）</span>
           <input id="input-api-key" type="password" placeholder="AIzaSy..." autocomplete="off" />
         </label>
 
@@ -288,7 +297,7 @@
         </p>
       </div>
       <div class="modal-foot">
-        <button id="btn-clear-api" class="btn btn-ghost" type="button">清除金鑰</button>
+        <button id="btn-clear-api" class="btn btn-ghost" type="button">清除設定</button>
         <button id="btn-save-api" class="btn btn-primary" type="button">儲存設定</button>
       </div>
     </div>
