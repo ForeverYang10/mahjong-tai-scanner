@@ -9,12 +9,12 @@
  */
 import { isPlayableTile, isFlowerTile, sortTiles } from './mahjong-engine.js';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 export const ALLOWED_GEMINI_MODELS = new Set([
+  'gemini-helium',
   'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.5-pro',
 ]);
 
 export function normalizeApiKey(raw) {
@@ -284,13 +284,11 @@ export async function recognizeMahjongTiles({
     responseSchema: RESPONSE_SCHEMA,
   };
 
-  if (safeModel.startsWith('gemini-3.8-')) {
+  if (safeModel === 'gemini-helium' || safeModel.startsWith('gemini-3.8-')) {
     generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
   } else if (safeModel.startsWith('gemini-2.5-flash')) {
     generationConfig.temperature = 0.1;
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  } else if (safeModel.startsWith('gemini-2.5-')) {
-    generationConfig.temperature = 0.1;
   }
 
   const payload = {
