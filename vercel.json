@@ -1,6 +1,7 @@
 {
   "framework": null,
   "outputDirectory": ".",
+  "regions": ["hnd1"],
   "functions": {
     "api/recognize.js": {
       "maxDuration": 60

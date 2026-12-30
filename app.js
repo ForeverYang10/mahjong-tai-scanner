@@ -213,7 +213,7 @@ async function handleCameraPrimaryClick() {
   // 若鏡頭已開啟 -> 擷取畫面並辨識
   if (state.cameraStream) {
     try {
-      const captured = compressImageSource(videoEl, 1280, 0.80);
+      const captured = compressImageSource(videoEl, 1024, 0.76);
       state.lastCapturedImage = captured;
 
       stopCameraStream(state.cameraStream, videoEl);
@@ -278,7 +278,7 @@ async function handlePhotoFileSelected(e) {
 
   try {
     setScanningOverlay(true, '正在壓縮與載入照片…');
-    const captured = await compressImageFile(file, 1280, 0.80);
+    const captured = await compressImageFile(file, 1024, 0.76);
     state.lastCapturedImage = captured;
     $('viewfinder-placeholder').hidden = true;
     $('captured-preview').src = captured.dataUrl;
@@ -305,7 +305,13 @@ async function runVisionAnalysis(captured) {
     return;
   }
 
-  setScanningOverlay(true, `正在使用 ${state.model} 辨識牌面…`);
+  const startMs = performance.now();
+  let timerId = setInterval(() => {
+    const sec = ((performance.now() - startMs) / 1000).toFixed(1);
+    $('scan-overlay-text').textContent = `AI 辨識中（${state.model}）… ${sec} 秒`;
+  }, 200);
+  setScanningOverlay(true, `AI 辨識中（${state.model}）… 0.0 秒`);
+
   try {
     const result = useServerProxy
       ? await recognizeMahjongTilesViaServer({
@@ -326,10 +332,11 @@ async function runVisionAnalysis(captured) {
     state.flowers = result.flowers;
     state.winningTile = result.winningTile || (result.concealed.length ? result.concealed[result.concealed.length - 1] : null);
 
+    const elapsedSec = ((performance.now() - startMs) / 1000).toFixed(1);
     const confLabel = { high: '高', medium: '中', low: '低' }[result.confidence] || '中';
     const count = getEffectiveTileCount();
-    const msg = `AI 辨識完成（共 ${count} 張 + ${result.flowers.length} 花｜信心度：${confLabel}）${
-      result.notes ? ` — ${result.notes}` : '。請對照上方照片確認，有誤差可直接點擊下方牌面微調。'
+    const msg = `AI 辨識完成（${elapsedSec} 秒｜共 ${count} 張 + ${result.flowers.length} 花｜信心度：${confLabel}）${
+      result.notes ? ` — ${result.notes}` : '。若有誤差可直接在下方點牌微調。'
     }`;
 
     showAiFeedback(msg, result.confidence === 'low' || count !== 17 ? 'warn' : 'info');
@@ -343,6 +350,7 @@ async function runVisionAnalysis(captured) {
       $('settings-modal').hidden = false;
     }
   } finally {
+    clearInterval(timerId);
     setScanningOverlay(false);
   }
 }

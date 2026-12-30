@@ -29,73 +29,34 @@ export function isLikelyGeminiKeyFormat(raw) {
   return /^(AQ\.|AIza)[A-Za-z0-9._-]{20,}$/.test(key);
 }
 
-export const SYSTEM_PROMPT = `你是專業的「台灣十六張麻將」牌面辨識專家。
-請仔細觀察照片中的所有麻將牌，從左到右、分區辨識每一張牌，並嚴格依照指定的 JSON 格式輸出標準代碼。
-
-【標準代碼表】
-- 萬子 (漢字數字 + 萬)：1m, 2m, 3m, 4m, 5m, 6m, 7m, 8m, 9m
-- 筒子 (圓形餅狀點數)：1p, 2p, 3p, 4p, 5p, 6p, 7p, 8p, 9p
-- 條子 (竹條，注意 1s 常為小鳥/孔雀圖案)：1s, 2s, 3s, 4s, 5s, 6s, 7s, 8s, 9s
-- 風牌：E(東), S(南), W(西), N(北)
-- 三元牌：Z(中), F(發), B(白/白板框或全白)
-- 花牌：f1(春/紅1), f2(夏/紅2), f3(秋/紅3), f4(冬/紅4), f5(梅/藍1), f6(蘭/藍2), f7(竹/藍3), f8(菊/藍4)
-
-【辨識重點】
-1. 台灣十六張麻將胡牌通常共 17 張（不含花牌及槓牌多出的第 4 張）。
-2. 若牌面有明顯分成「已吃/碰/槓的明副露組（常放於左側、右側或上方，或有橫放/蓋牌）」與「立著的暗牌」，請分別歸入 exposed 與 concealed。
-   - chow: 3 張同花色連續順子
-   - pong: 3 張相同刻子
-   - kong: 4 張相同明槓
-   - ankong: 4 張相同暗槓（部分背面朝上，若可推斷或看出一張則填 4 張相同代碼）
-3. 若無法判斷哪些是明副露，請將所有一般牌都放入 concealed，切勿憑空編造。
-4. 若最右側有一張稍微隔開的牌（胡牌進張 / 自摸張），請將該張牌同時包含在 concealed 中，並把該代碼填入 winningTile；若無明顯隔開則填 null。
-5. 所有花牌（春夏秋冬、梅蘭竹菊）請歸入 flowers，不要放入 concealed。
-6. 若有反光、模糊或遮擋導致不確定，請在 notes 用簡短繁體中文提醒使用者核對哪幾張牌。`;
+export const SYSTEM_PROMPT = `台灣十六張麻將牌面辨識器。從左到右辨識照片所有牌面並輸出 JSON。
+代碼：萬 1m-9m、筒 1p-9p、條 1s-9s(1s常為鳥)、風 E(東)S(南)W(西)N(北)、三元 Z(中)F(發)B(白)、花 f1-f4(春夏秋冬) f5-f8(梅蘭竹菊)。
+規則：
+1. 台灣麻將胡牌共17張（不含花與槓第4張）。
+2. 有明顯吃/碰/槓區分時放 exposed(chow/pong/kong/ankong)，其餘一般牌放 concealed；不確定全放 concealed。
+3. 最右側若有隔開的胡牌張，同時放進 concealed 並填入 winningTile，否則 null。
+4. 花牌放 flowers，勿放 concealed。
+5. 牌面清楚時 notes 填 ""，有模糊才簡短標註（15字內）。`;
 
 export const RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    concealed: {
-      type: 'ARRAY',
-      description: '手上暗牌代碼陣列（含胡牌張，不含花牌與明副露）',
-      items: { type: 'STRING' },
-    },
+    concealed: { type: 'ARRAY', items: { type: 'STRING' } },
     exposed: {
       type: 'ARRAY',
-      description: '已吃、碰、明槓或暗槓的副露群組',
       items: {
         type: 'OBJECT',
         properties: {
-          type: {
-            type: 'STRING',
-            enum: ['chow', 'pong', 'kong', 'ankong'],
-          },
-          tiles: {
-            type: 'ARRAY',
-            items: { type: 'STRING' },
-          },
+          type: { type: 'STRING', enum: ['chow', 'pong', 'kong', 'ankong'] },
+          tiles: { type: 'ARRAY', items: { type: 'STRING' } },
         },
         required: ['type', 'tiles'],
       },
     },
-    flowers: {
-      type: 'ARRAY',
-      description: '花牌代碼陣列 (f1..f8)',
-      items: { type: 'STRING' },
-    },
-    winningTile: {
-      type: 'STRING',
-      nullable: true,
-      description: '若最右側有獨立隔開的胡牌張，填入該代碼，否則為 null',
-    },
-    confidence: {
-      type: 'STRING',
-      enum: ['high', 'medium', 'low'],
-    },
-    notes: {
-      type: 'STRING',
-      description: '簡短繁體中文備註，說明辨識信心或需人工核對之處',
-    },
+    flowers: { type: 'ARRAY', items: { type: 'STRING' } },
+    winningTile: { type: 'STRING', nullable: true },
+    confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
+    notes: { type: 'STRING' },
   },
   required: ['concealed', 'exposed', 'flowers', 'confidence', 'notes'],
 };
@@ -284,7 +245,9 @@ export async function recognizeMahjongTiles({
     responseSchema: RESPONSE_SCHEMA,
   };
 
-  if (safeModel === 'gemini-helium' || safeModel.startsWith('gemini-3.8-')) {
+  if (safeModel === 'gemini-helium') {
+    generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+  } else if (safeModel.startsWith('gemini-3.8-')) {
     generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
   } else if (safeModel.startsWith('gemini-2.5-flash')) {
     generationConfig.temperature = 0.1;
