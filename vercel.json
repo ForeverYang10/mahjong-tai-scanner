@@ -1,4 +1,6 @@
 {
+  "framework": null,
+  "outputDirectory": ".",
   "functions": {
     "api/recognize.js": {
       "maxDuration": 30

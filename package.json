@@ -3,9 +3,9 @@
   "version": "1.1.0",
   "description": "手機相機台灣十六張麻將算台器（含後端 AI 辨識代理）",
   "type": "module",
-  "main": "server.js",
+  "main": "cloudrun-server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node cloudrun-server.js",
     "test": "node --test tests/engine.test.mjs"
   },
   "dependencies": {
