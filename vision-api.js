@@ -12,10 +12,18 @@ import { isPlayableTile, isFlowerTile, sortTiles } from './mahjong-engine.js';
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 export const ALLOWED_GEMINI_MODELS = new Set([
   'gemini-helium',
-  'gemini-3.8-flash',
+  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
   'gemini-2.5-flash',
 ]);
+
+export const MODEL_FALLBACK_CHAIN = [
+  'gemini-helium',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+];
 
 export function normalizeApiKey(raw) {
   return String(raw || '')
@@ -160,6 +168,7 @@ export function sanitizeVisionResult(raw) {
     winningTile,
     confidence: ['high', 'medium', 'low'].includes(raw?.confidence) ? raw.confidence : 'medium',
     notes: typeof raw?.notes === 'string' ? raw.notes.trim() : '',
+    usedModel: typeof raw?.usedModel === 'string' ? raw.usedModel : '',
   };
 }
 
@@ -221,38 +230,27 @@ export async function recognizeMahjongTilesViaServer({
   return sanitizeVisionResult(data);
 }
 
-/**
- * 直接呼叫 Gemini Vision API 辨識麻將牌（個人 API Key 模式或由伺服器端呼叫）
- */
-export async function recognizeMahjongTiles({
-  base64,
-  mimeType = 'image/jpeg',
-  apiKey,
-  model = DEFAULT_GEMINI_MODEL,
-}) {
-  const trimmedKey = normalizeApiKey(apiKey);
-  if (!trimmedKey) {
-    throw new Error('尚未設定 Gemini API Key。請先點右上角「API 設定」填入您的金鑰，或直接使用下方手動選牌／範例牌型。');
-  }
-
-  const safeModel = ALLOWED_GEMINI_MODELS.has(model) ? model : DEFAULT_GEMINI_MODEL;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    safeModel
-  )}:generateContent`;
-
+function buildGenerationConfig(modelName) {
   const generationConfig = {
     responseMimeType: 'application/json',
     responseSchema: RESPONSE_SCHEMA,
   };
 
-  if (safeModel === 'gemini-helium') {
+  if (modelName === 'gemini-helium' || modelName === 'gemini-3.6-flash') {
     generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
-  } else if (safeModel.startsWith('gemini-3.8-')) {
+  } else if (modelName.startsWith('gemini-3.8-')) {
     generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
-  } else if (safeModel.startsWith('gemini-2.5-flash')) {
+  } else if (modelName.startsWith('gemini-2.5-flash')) {
     generationConfig.temperature = 0.1;
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
+  return generationConfig;
+}
+
+async function callSingleGeminiModel({ base64, mimeType, apiKey, modelName }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    modelName
+  )}:generateContent`;
 
   const payload = {
     systemInstruction: {
@@ -274,7 +272,7 @@ export async function recognizeMahjongTiles({
         ],
       },
     ],
-    generationConfig,
+    generationConfig: buildGenerationConfig(modelName),
   };
 
   let res;
@@ -283,12 +281,14 @@ export async function recognizeMahjongTiles({
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': trimmedKey,
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify(payload),
     });
   } catch (networkErr) {
-    throw new Error(`無法連線至 Gemini API，請檢查網路連線或瀏覽器權限。（${networkErr.message}）`);
+    const err = new Error(`無法連線至 Gemini API，請檢查網路連線或瀏覽器權限。（${networkErr.message}）`);
+    err.retryable = true;
+    throw err;
   }
 
   if (!res.ok) {
@@ -302,10 +302,14 @@ export async function recognizeMahjongTiles({
     if (res.status === 400 || res.status === 401 || res.status === 403) {
       throw new Error(`API 金鑰無效或權限不足（HTTP ${res.status}）：${errDetail}`);
     }
-    if (res.status === 429) {
-      throw new Error('Gemini API 請求過於頻繁或額度已達上限（HTTP 429），請稍後再試。');
-    }
-    throw new Error(`辨識失敗（HTTP ${res.status}）：${errDetail || '未知錯誤'}`);
+    const err = new Error(
+      res.status === 429
+        ? 'Gemini API 請求過於頻繁或額度已達上限（HTTP 429），請稍後再試。'
+        : `辨識失敗（HTTP ${res.status}）：${errDetail || '模型暫時忙碌'}`
+    );
+    err.status = res.status;
+    err.retryable = [429, 500, 502, 503, 504].includes(res.status);
+    throw err;
   }
 
   const data = await res.json();
@@ -325,7 +329,45 @@ export async function recognizeMahjongTiles({
     throw new Error('AI 回傳格式異常，請再試一次。');
   }
 
-  return sanitizeVisionResult(parsed);
+  return sanitizeVisionResult({ ...parsed, usedModel: modelName });
+}
+
+/**
+ * 直接呼叫 Gemini Vision API 辨識麻將牌（遇 503/429 高負載時自動切換備援模型）
+ */
+export async function recognizeMahjongTiles({
+  base64,
+  mimeType = 'image/jpeg',
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+}) {
+  const trimmedKey = normalizeApiKey(apiKey);
+  if (!trimmedKey) {
+    throw new Error('尚未設定 Gemini API Key。請先點右上角「API 設定」填入您的金鑰，或直接使用下方手動選牌／範例牌型。');
+  }
+
+  const primaryModel = ALLOWED_GEMINI_MODELS.has(model) ? model : DEFAULT_GEMINI_MODEL;
+  const candidates = [
+    primaryModel,
+    ...MODEL_FALLBACK_CHAIN.filter((m) => m !== primaryModel),
+  ];
+
+  let lastError = null;
+  for (const modelName of candidates) {
+    try {
+      return await callSingleGeminiModel({
+        base64,
+        mimeType,
+        apiKey: trimmedKey,
+        modelName,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!err.retryable) throw err;
+    }
+  }
+
+  throw lastError || new Error('目前 AI 模型皆暫時忙碌，請稍候幾秒再試。');
 }
 
 /**

@@ -333,9 +333,10 @@ async function runVisionAnalysis(captured) {
     state.winningTile = result.winningTile || (result.concealed.length ? result.concealed[result.concealed.length - 1] : null);
 
     const elapsedSec = ((performance.now() - startMs) / 1000).toFixed(1);
+    const modelTag = result.usedModel ? `｜${result.usedModel}` : '';
     const confLabel = { high: '高', medium: '中', low: '低' }[result.confidence] || '中';
     const count = getEffectiveTileCount();
-    const msg = `AI 辨識完成（${elapsedSec} 秒｜共 ${count} 張 + ${result.flowers.length} 花｜信心度：${confLabel}）${
+    const msg = `AI 辨識完成（${elapsedSec} 秒${modelTag}｜共 ${count} 張 + ${result.flowers.length} 花｜信心度：${confLabel}）${
       result.notes ? ` — ${result.notes}` : '。若有誤差可直接在下方點牌微調。'
     }`;
 

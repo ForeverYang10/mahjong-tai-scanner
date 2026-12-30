@@ -219,3 +219,59 @@ test('Cloudflare Pages functions /api/config 正確回報環境狀態', async ()
   assert.equal(json.requirePasscode, false);
 });
 
+test('主模型遇 HTTP 503 高負載時自動切換備援模型成功回傳', async () => {
+  const { recognizeMahjongTiles } = await import('../vision-api.js');
+  const originalFetch = globalThis.fetch;
+  const calledUrls = [];
+
+  globalThis.fetch = async (url) => {
+    calledUrls.push(String(url));
+    if (String(url).includes('gemini-helium')) {
+      return new Response(
+        JSON.stringify({ error: { message: 'This model is currently experiencing high demand.' } }),
+        { status: 503 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    concealed: ['1m', '2m', '3m', '4m', '5m', '6m', '2p', '3p', '4p', '5s', '6s', '7s', '3s', '4s', '5s', '8p', '8p'],
+                    exposed: [],
+                    flowers: [],
+                    winningTile: '5s',
+                    confidence: 'high',
+                    notes: '',
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+
+  try {
+    const res = await recognizeMahjongTiles({
+      base64: 'AAAA',
+      mimeType: 'image/jpeg',
+      apiKey: 'AQ.test_key_for_unit_test_1234567890',
+      model: 'gemini-helium',
+    });
+    assert.equal(calledUrls.length, 2);
+    assert.match(calledUrls[0], /gemini-helium/);
+    assert.match(calledUrls[1], /gemini-3\.6-flash/);
+    assert.equal(res.usedModel, 'gemini-3.6-flash');
+    assert.equal(res.concealed.length, 17);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
