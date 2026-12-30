@@ -260,7 +260,7 @@ export async function recognizeMahjongTiles({
   const safeModel = ALLOWED_GEMINI_MODELS.has(model) ? model : DEFAULT_GEMINI_MODEL;
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     safeModel
-  )}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
+  )}:generateContent`;
 
   const payload = {
     systemInstruction: {
@@ -293,7 +293,10 @@ export async function recognizeMahjongTiles({
   try {
     res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': trimmedKey,
+      },
       body: JSON.stringify(payload),
     });
   } catch (networkErr) {
